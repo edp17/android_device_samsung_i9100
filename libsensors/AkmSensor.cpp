@@ -35,7 +35,7 @@
 int (*akm_is_sensor_enabled)(uint32_t sensor_type);
 int (*akm_enable_sensor)(uint32_t sensor_type);
 int (*akm_disable_sensor)(uint32_t sensor_type);
-int (*akm_set_delay)(uint32_t sensor_type, uint64_t delay);
+int (*akm_set_delay)(uint64_t delay);
 
 int stub_is_sensor_enabled(uint32_t sensor_type) {
     return 0;
@@ -45,7 +45,13 @@ int stub_enable_disable_sensor(uint32_t sensor_type) {
     return -ENODEV;
 }
 
-int stub_set_delay(uint32_t sensor_type, uint64_t delay) {
+const uint64_t AkmSensor::kDefaultAkmDelays[AkmSensor::numSensors] = {
+    20000000ULL,  // Accelerometer
+    16667000ULL,  // Magnetic field
+    16667000ULL   // Orientation
+};
+
+int stub_set_delay(uint64_t delay) {
     return -ENODEV;
 }
 
@@ -55,6 +61,8 @@ AkmSensor::AkmSensor()
       mPendingMask(0),
       mInputReader(32)
 {
+    for (int i = 0; i < numSensors; ++i)
+        mDelays[i] = kDefaultAkmDelays[i];
     /* Open the library before opening the input device.  The library
      * creates a uinput device.
      */
@@ -168,6 +176,11 @@ int AkmSensor::enable(int32_t handle, int en)
         if (!err) {
             mEnabled &= ~(1<<what);
             mEnabled |= (uint32_t(flags)<<what);
+
+            int delayErr = update_delay();
+            ALOGE_IF(delayErr,
+                     "Could not update AKM sampling interval: %d",
+                     delayErr);
         }
     }
     return err;
@@ -176,42 +189,45 @@ int AkmSensor::enable(int32_t handle, int en)
 int AkmSensor::setDelay(int32_t handle, int64_t ns)
 {
     int what = -1;
-    uint32_t sensor_type = 0;
-
-    if (ns < 0)
-        return -EINVAL;
 
     switch (handle) {
-        case ID_A: sensor_type = SENSOR_TYPE_ACCELEROMETER; break;
-        case ID_M: sensor_type = SENSOR_TYPE_MAGNETIC_FIELD; break;
-        case ID_O: sensor_type = SENSOR_TYPE_ORIENTATION; break;
+        case ID_A: what = Accelerometer; break;
+        case ID_M: what = MagneticField; break;
+        case ID_O: what = Orientation; break;
     }
 
-    if (sensor_type == 0)
+    if (what < 0 || ns < 0)
         return -EINVAL;
 
-    mDelays[what] = ns;
+    mDelays[what] = ns
+        ? static_cast<uint64_t>(ns)
+        : kDefaultAkmDelays[what];
+
+    if (!(mEnabled & (1U << what)))
+        return 0;
+
     return update_delay();
 }
 
 int AkmSensor::update_delay()
 {
-    if (mEnabled) {
-        uint64_t wanted = -1LLU;
-        for (int i=0 ; i<numSensors ; i++) {
-            if (mEnabled & (1<<i)) {
-                uint64_t ns = mDelays[i];
-                wanted = wanted < ns ? wanted : ns;
-            }
-        }
-        short delay = int64_t(wanted) / 1000000;
-        if (ioctl(dev_fd, ECS_IOCTL_APP_SET_DELAY, &delay)) {
-            return -errno;
+    if (!mEnabled)
+        return 0;
+
+    if (!akm_set_delay)
+        return -ENOSYS;
+
+    uint64_t wanted = -1ULL;
+
+    for (int i = 0; i < numSensors; ++i) {
+        if ((mEnabled & (1U << i)) &&
+            mDelays[i] < wanted) {
+            wanted = mDelays[i];
         }
     }
-    return 0;
-}
 
+    return akm_set_delay(wanted);
+}
 
 int AkmSensor::loadAKMLibrary()
 {

@@ -57,6 +57,7 @@ private:
     InputEventCircularReader mInputReader;
     sensors_event_t mPendingEvents[numSensors];
     uint64_t mDelays[numSensors];
+    static const uint64_t kDefaultAkmDelays[numSensors];
 };
 
 /*****************************************************************************/
